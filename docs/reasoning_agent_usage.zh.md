@@ -43,18 +43,29 @@
 
 ## 3. 配置 LLM 凭证
 
-`ReasoningAgent` 默认使用 OpenAI 官方 SDK。请在环境变量或 `.env` 文件中配置好凭证：
+`ReasoningAgent` 通过 **OpenAI 兼容协议** 与大模型服务交互，因此既可以直接连接 OpenAI，也可以接入提供兼容接口的 Gemini API、本地 vLLM/SGLang 以及其他代理服务。
+
+### 3.1 使用 OpenAI 官方接口
 
 ```dotenv
 OPENAI_API_KEY=sk-...
-# OPENAI_BASE_URL=https://api.openai.com/v1           # 如使用自建兼容接口，请指向对应地址
-# OPENAI_ORG_ID=...                                   # 部分企业账号需要
-# OPENAI_PROJECT=...                                  # 如使用新的组织结构，可选
+# OPENAI_BASE_URL=https://api.openai.com/v1          # 可选，默认为该地址
+# OPENAI_ORG_ID=...                                  # 部分企业账号需要
+# OPENAI_PROJECT=...                                 # 如使用新的组织结构，可选
 ```
 
-> 提示：`neurons/miner.py` 会自动加载 `.env` 文件，或你也可以在启动前手动 `export`。
+### 3.2 使用 Gemini API（OpenAI 兼容端点）
 
-如使用 vLLM/SGLang 等兼容 OpenAI 的推理服务，请将 `OPENAI_BASE_URL` 指向对应的反向代理地址，并确认模型名称与实例实际可用模型一致。
+```dotenv
+GEMINI_API_KEY=...
+# GEMINI_API_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/  # 可选，如需切换区域或代理
+```
+
+> `ReasoningAgent` 会在未检测到 `OPENAI_API_KEY` 时自动回退到 `GEMINI_API_KEY` / `GOOGLE_API_KEY`，并默认使用 Google 官方提供的 OpenAI 兼容 Base URL。若你使用自建代理，也可以显式设置 `OPENAI_BASE_URL` 指向对应服务。
+
+`neurons/miner.py` 会自动加载 `.env` 文件，或你也可以在启动前手动 `export`。
+
+如使用 vLLM/SGLang 等本地兼容服务，请将 Base URL 指向对应的反向代理地址，并确认模型名称与实例实际可用模型一致。
 
 ---
 
@@ -83,6 +94,8 @@ OPENAI_API_KEY=sk-...
                bt.logging.info(f"Miner is running... {time.time()}")
                time.sleep(30)
    ```
+
+   > 如果使用 Gemini，请将 `reflection_model` / `action_model` 分别替换为你的 Gemini 模型名称，例如 `gemini-2.0-flash-thinking-exp` 与 `gemini-2.0-flash`。
 
 3. 如果所用模型不支持 `tool_choice="required"`，请在 `eastworld/miner/reasoning.py` 中将该参数改为 `"auto"`。
 
@@ -120,7 +133,7 @@ python neurons/miner.py \
 - **默认目标 (`self.goals`)**：在 `ReasoningAgent.__init__` 中定义，可根据个人策略调整。
 - **动作/反思提示词**：位于 `eastworld/miner/prompts/` 下的 `reasoning_system.txt`、`reasoning_reflection.txt`、`reasoning_action.txt`，可结合自有模型的行为特点修改。
 - **记忆长度**：`memory_reflection` / `memory_action` / `observations` 的 `maxlen` 控制历史保留长度，可根据算力和模型上下文能力调整。
-- **多模型支持**：如需拆分为本地模型 + 远程模型，可在初始化时分别传入不同的 `reflection_model` 与 `action_model`，并结合 `OPENAI_BASE_URL` 指向对应服务。
+- **多模型支持**：如需拆分为本地模型 + 远程模型，可在初始化时分别传入不同的 `reflection_model` 与 `action_model`，并结合 `OPENAI_BASE_URL` / `GEMINI_API_BASE_URL` 指向对应服务。
 
 ---
 

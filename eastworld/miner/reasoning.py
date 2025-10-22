@@ -17,6 +17,7 @@
 
 import asyncio
 import datetime
+import os
 import threading
 import time
 import traceback
@@ -112,6 +113,24 @@ class ReasoningAgent(BaseMinerNeuron):
 
         self.http_client = httpx.AsyncClient()
 
+        self._openai_client_kwargs = self._build_openai_client_kwargs()
+        self.action_client = AsyncOpenAI(
+            http_client=self.http_client, **self._openai_client_kwargs
+        )
+        self.reflection_client = OpenAI(**self._openai_client_kwargs)
+
+        base_url_hint = (
+            self._openai_client_kwargs.get("base_url")
+            or os.getenv("OPENAI_BASE_URL")
+            or "https://api.openai.com/v1"
+        )
+        provider_hint = (
+            "Gemini" if "generativelanguage.googleapis.com" in base_url_hint else "OpenAI"
+        )
+        bt.logging.info(
+            f"ReasoningAgent initialized with {provider_hint} endpoint: {base_url_hint}"
+        )
+
     def __enter__(self):
         super().__enter__()
 
@@ -127,6 +146,37 @@ class ReasoningAgent(BaseMinerNeuron):
             self.reasoning_thread.join(5.0)
 
         return super().__exit__(exc_type, exc_value, traceback)
+
+    def _build_openai_client_kwargs(self) -> dict[str, str]:
+        """Build keyword arguments for OpenAI-compatible SDK clients."""
+
+        api_key = os.getenv("OPENAI_API_KEY")
+        base_url = os.getenv("OPENAI_BASE_URL")
+        organization = os.getenv("OPENAI_ORG_ID") or os.getenv("OPENAI_ORGANIZATION")
+        project = os.getenv("OPENAI_PROJECT")
+
+        if not api_key:
+            api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+            if api_key and not base_url:
+                base_url = os.getenv(
+                    "GEMINI_API_BASE_URL",
+                    os.getenv(
+                        "GOOGLE_API_BASE_URL",
+                        "https://generativelanguage.googleapis.com/v1beta/openai/",
+                    ),
+                )
+
+        kwargs: dict[str, str] = {}
+        if api_key:
+            kwargs["api_key"] = api_key
+        if base_url:
+            kwargs["base_url"] = base_url
+        if organization:
+            kwargs["organization"] = organization
+        if project:
+            kwargs["project"] = project
+
+        return kwargs
 
     def _reflection_loop(self):
         while not self.reasoning_should_exit:
@@ -227,7 +277,6 @@ class ReasoningAgent(BaseMinerNeuron):
     Result: {l.feedback}
 """
 
-        llm_client = AsyncOpenAI(http_client=self.http_client)
         try:
             action_context = {
                 "plan": self.plans[0],
@@ -250,7 +299,7 @@ class ReasoningAgent(BaseMinerNeuron):
             action_space = [action_standby, *synapse.action_space]
             bt.logging.debug(messages[1]["content"], ">>>> Action Prompt")
             # bt.logging.trace(action_space, ">>>> Action Space")
-            response = await llm_client.chat.completions.create(
+            response = await self.action_client.chat.completions.create(
                 model=self.action_model,
                 messages=messages,
                 tools=action_space,
@@ -342,7 +391,6 @@ class ReasoningAgent(BaseMinerNeuron):
     Result: {l.feedback}
 """
 
-        llm_client = OpenAI()
         try:
             reflection_context = {
                 "goals": goals,
@@ -367,7 +415,7 @@ class ReasoningAgent(BaseMinerNeuron):
             # Notice we're using responses api here, instead of chat completions.
             # Reasoning models from different providers have various output formats and
             # API. You need to change the code to fit in your use case.
-            response = llm_client.responses.create(
+            response = self.reflection_client.responses.create(
                 model=self.reflection_model,
                 reasoning={"effort": "medium"},
                 input=messages,

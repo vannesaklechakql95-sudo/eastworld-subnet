@@ -143,7 +143,7 @@ Here are a few **IMPORTANT** things to note:
 
 - The miner is runnable but intended as a reference or demo. You are encouraged to develop your own.
 
-- There is no unified interface for reasoning model providers; you need to modify the code according to the model you use. `ReasoningAgent` is built on OpenAI's API.
+- There is no unified interface for reasoning model providers; you need to modify the code according to the model you use. `ReasoningAgent` targets OpenAI-compatible APIs (OpenAI, Gemini, vLLM, etc.).
 
 - Reasoning models are much more expensive. Please calculate the cost and usage before deploying online.
 
