@@ -23,6 +23,8 @@ This project currently provides two demonstration miners. You can run them on th
 - Miner with Reasoning Models: `eastworld.miner.reasoning.ReasoningAgent` implements an asynchronous reflection architecture, effectively avoiding 20s timeout in the validation requests while leveraging the capabilities of reasoning models.
 - Senior Miner: `eastworld.miner.senior.SeniorAgent` provides a modular framework combining SLAM navigation and cognitive agent architecture. Built on LangGraph, it supports flexible structure expansion and on-demand function modularity through its graph-based orchestration layer.
 
+如需中文教程，请参阅 [ReasoningAgent 使用指南](reasoning_agent_usage.zh.md)，了解完整的启用步骤。
+
 Read the [Agent Development Reference](agent_dev.md) to learn more.
 
 ### Installation
