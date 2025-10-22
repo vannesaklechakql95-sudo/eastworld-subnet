@@ -206,6 +206,6 @@ The `JSONFileMemory` class persists agent memory data in JSON format to a `memor
 
 #### LLM Provider
 
-While `SeniorAgent` employs the generic OpenAI SDK for LLM calls and is theoretically model-agnostic, the current implementation specifically utilizes the Gemini 2.0 model (selected for its notable inference speed). Note that prompt engineering is optimized for Gemini's architecture, and modifying the LLM provider requires a little code adjustments, such as adjusting hard-coded model names.
+`SeniorAgent` interfaces directly with Google's Gemini 2.0 models through the `google-generativeai` SDK. Ensure that the `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) environment variable is available before launching the miner. Prompt engineering is tuned for Gemini's architecture; if you swap to another provider, make the corresponding adjustments to the model identifiers and client initialization code.
 
 ---

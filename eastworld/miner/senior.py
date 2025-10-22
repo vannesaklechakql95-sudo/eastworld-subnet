@@ -15,6 +15,7 @@
 # OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 # DEALINGS IN THE SOFTWARE.
 
+import asyncio
 import json
 import math
 import os
@@ -23,7 +24,7 @@ import traceback
 from typing import Annotated, TypedDict
 
 import bittensor as bt
-import openai
+import google.generativeai as genai
 from langchain_core.prompts import PromptTemplate
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
@@ -127,7 +128,7 @@ class SeniorAgent(BaseMinerNeuron):
     step: int
     graph: CompiledStateGraph
     slam: ISAM2
-    llm: openai.AsyncOpenAI
+    gemini_models: dict[str, genai.GenerativeModel]
     memory: JSONFileMemory
 
     local_action_space: list[dict] = []
@@ -146,10 +147,10 @@ class SeniorAgent(BaseMinerNeuron):
         else:
             self.slam = ISAM2(load_data=True, data_dir=slam_data)
 
-        self.llm = openai.AsyncOpenAI(timeout=10)
         self.model_small = "gemini-2.0-flash-lite"
         self.model_medium = "gemini-2.0-flash"
         self.model_large = "gemini-2.0-flash"
+        self._configure_gemini()
 
         prompt_dir = "eastworld/miner/prompts"
         self.landmark_annotation_step = 0
@@ -217,6 +218,133 @@ class SeniorAgent(BaseMinerNeuron):
             "Talk to your team to understand the current situation and the objectives",
             "Explore unknown areas to supplement data for navigation systems",
         ]
+
+    def _configure_gemini(self):
+        api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+        if not api_key:
+            bt.logging.warning(
+                "GEMINI_API_KEY is not set. SeniorAgent may fail to call Gemini API."
+            )
+        else:
+            genai.configure(api_key=api_key)
+        self.gemini_models = {}
+
+    def _get_gemini_model(self, model_name: str) -> genai.GenerativeModel:
+        model = self.gemini_models.get(model_name)
+        if model is None:
+            model = genai.GenerativeModel(model_name)
+            self.gemini_models[model_name] = model
+        return model
+
+    async def _generate_with_gemini(
+        self,
+        model_name: str,
+        prompt: str,
+        *,
+        tools: list | None = None,
+        tool_mode: str = "AUTO",
+    ):
+        model = self._get_gemini_model(model_name)
+        kwargs = {"contents": [{"role": "user", "parts": [prompt]}]}
+        if tools:
+            kwargs["tools"] = tools
+            kwargs["tool_config"] = {
+                "function_calling_config": {"mode": tool_mode}
+            }
+
+        if hasattr(model, "generate_content_async"):
+            response = await model.generate_content_async(**kwargs)
+        else:
+            response = await asyncio.to_thread(model.generate_content, **kwargs)
+
+        feedback = getattr(response, "prompt_feedback", None)
+        if feedback and getattr(feedback, "block_reason", None):
+            bt.logging.warning(
+                f"Gemini blocked prompt ({feedback.block_reason}): {feedback}"
+            )
+
+        return response
+
+    @staticmethod
+    def _build_gemini_tools(tool_list: list[dict]) -> list[dict] | None:
+        function_declarations = []
+        for tool in tool_list:
+            function = tool.get("function")
+            if not function:
+                continue
+            function_declarations.append(
+                {
+                    "name": function.get("name", ""),
+                    "description": function.get("description", ""),
+                    "parameters": function.get(
+                        "parameters", {"type": "object", "properties": {}}
+                    ),
+                }
+            )
+        if not function_declarations:
+            return None
+        return [{"function_declarations": function_declarations}]
+
+    @staticmethod
+    def _extract_text_from_response(response) -> str:
+        if not response:
+            return ""
+        texts = []
+        candidates = getattr(response, "candidates", []) or []
+        for candidate in candidates:
+            content = getattr(candidate, "content", None)
+            if not content:
+                continue
+            for part in getattr(content, "parts", []):
+                text = getattr(part, "text", None)
+                if text:
+                    texts.append(text)
+        if texts:
+            return "\n".join(texts).strip()
+        fallback = getattr(response, "text", None)
+        if isinstance(fallback, str):
+            return fallback.strip()
+        return ""
+
+    @staticmethod
+    def _extract_function_call_from_response(response):
+        if not response:
+            return None
+        candidates = getattr(response, "candidates", []) or []
+        for candidate in candidates:
+            content = getattr(candidate, "content", None)
+            if not content:
+                continue
+            for part in getattr(content, "parts", []):
+                function_call = getattr(part, "function_call", None)
+                if function_call:
+                    return function_call
+        return None
+
+    @staticmethod
+    def _response_summary(response) -> str:
+        if not response:
+            return ""
+        summary_lines = []
+        candidates = getattr(response, "candidates", []) or []
+        for idx, candidate in enumerate(candidates):
+            content = getattr(candidate, "content", None)
+            if not content:
+                continue
+            parts_summary = []
+            for part in getattr(content, "parts", []):
+                text = getattr(part, "text", None)
+                if text:
+                    parts_summary.append(text.strip())
+                    continue
+                function_call = getattr(part, "function_call", None)
+                if function_call:
+                    parts_summary.append(
+                        f"FunctionCall(name={function_call.name}, args={function_call.args})"
+                    )
+            if parts_summary:
+                summary_lines.append(f"Candidate {idx}: " + " ".join(parts_summary))
+        return "\n".join(summary_lines)
 
     async def forward(self, synapse: Observation) -> Observation:
         self.step += 1
@@ -334,13 +462,20 @@ class SeniorAgent(BaseMinerNeuron):
             }
             prompt = self.landmark_annotation_prompt.format(**prompt_context)
             bt.logging.debug(f"Landmark Annotation Prompt: {prompt}")
-            response = await self.llm.chat.completions.create(
-                model=self.model_small,
-                messages=[{"role": "user", "content": prompt}],
+            response = await self._generate_with_gemini(
+                self.model_small,
+                prompt,
             )
-            bt.logging.debug(f"Landmark Annotation Response: {response}")
+            bt.logging.debug(
+                f"Landmark Annotation Response: {self._response_summary(response)}"
+            )
 
-            node_data = response.choices[0].message.content.splitlines()
+            content = self._extract_text_from_response(response)
+            if not content:
+                bt.logging.warning("Landmark Annotation returned empty content.")
+                return state
+
+            node_data = content.splitlines()
             node_id = node_data[0].strip()
             node_desc = node_data[1].strip() if len(node_data) > 1 else ""
             if node_id != "NA":
@@ -414,13 +549,18 @@ class SeniorAgent(BaseMinerNeuron):
             }
             prompt = self.after_action_review_prompt.format(**prompt_context)
             bt.logging.debug(f"After Action Review Prompt: {prompt}")
-            response = await self.llm.chat.completions.create(
-                model=self.model_large,
-                messages=[{"role": "user", "content": prompt}],
+            response = await self._generate_with_gemini(
+                self.model_large,
+                prompt,
+            )
+            bt.logging.debug(
+                f"After Action Review Response: {self._response_summary(response)}"
             )
 
-            reflection = response.choices[0].message.content.strip()
-            bt.logging.debug(f"After Action Review Response: {reflection}")
+            reflection = self._extract_text_from_response(response).strip()
+            if not reflection:
+                bt.logging.warning("After Action Review returned empty content.")
+                return state
             state["reflection"] = reflection
             self.memory.push_reflection(reflection)
         except Exception as e:
@@ -453,13 +593,25 @@ class SeniorAgent(BaseMinerNeuron):
             }
             prompt = self.objective_reevaluation_prompt.format(**prompt_context)
             bt.logging.debug(f"Objective Reevaluation Prompt: {prompt}")
-            response = await self.llm.chat.completions.create(
-                model=self.model_large,
-                messages=[{"role": "user", "content": prompt}],
+            response = await self._generate_with_gemini(
+                self.model_large,
+                prompt,
+            )
+            bt.logging.debug(
+                f"Objective Reevaluation Response: {self._response_summary(response)}"
             )
 
-            content = response.choices[0].message.content.strip().split("\n\n")
-            bt.logging.debug(f"Objective Reevaluation Response: {content}")
+            response_text = self._extract_text_from_response(response).strip()
+            if not response_text:
+                bt.logging.warning("Objective Reevaluation returned empty content.")
+                return state
+
+            content = response_text.split("\n\n")
+            if len(content) < 2:
+                bt.logging.warning(
+                    "Objective Reevaluation response has unexpected format."
+                )
+                return state
             new_goals = content[0].split("\n")
             new_plans = content[1].split("\n")
             self.memory.memory["goals"] = [
@@ -510,28 +662,39 @@ class SeniorAgent(BaseMinerNeuron):
             }
             prompt = self.action_selection_prompt.format(**prompt_context)
             bt.logging.debug(f"Action Selection Prompt: {prompt}")
-            response = await self.llm.chat.completions.create(
-                model=self.model_large,
-                messages=[{"role": "user", "content": prompt}],
-                tools=[*synapse.action_space, *self.local_action_space],
-                tool_choice="auto",
+            combined_tools = [*synapse.action_space, *self.local_action_space]
+            gemini_tools = self._build_gemini_tools(combined_tools)
+            response = await self._generate_with_gemini(
+                self.model_large,
+                prompt,
+                tools=gemini_tools,
+                tool_mode="AUTO",
             )
 
-            bt.logging.debug(f"Action Selection Response: {response}")
+            bt.logging.debug(
+                f"Action Selection Response: {self._response_summary(response)}"
+            )
 
-            action = response.choices[0].message.tool_calls[0].function
-            if action:
-                parsed_action = {
-                    "name": action.name,
-                    "arguments": json.loads(action.arguments),
-                }
-                state["action"] = parsed_action
-                self.memory.push_log(
-                    f"{parsed_action['name']}, "
-                    + ", ".join(
-                        [f"{k}: {v}" for k, v in parsed_action["arguments"].items()]
-                    )
+            function_call = self._extract_function_call_from_response(response)
+            if not function_call:
+                bt.logging.warning("Action Selection returned no function call.")
+                state["errors"].add("Action Selection Error: Missing function call")
+                return state
+
+            arguments = function_call.args or {}
+            if isinstance(arguments, str):
+                arguments = json.loads(arguments)
+            parsed_action = {
+                "name": function_call.name,
+                "arguments": arguments,
+            }
+            state["action"] = parsed_action
+            self.memory.push_log(
+                f"{parsed_action['name']}, "
+                + ", ".join(
+                    [f"{k}: {v}" for k, v in parsed_action["arguments"].items()]
                 )
+            )
         except Exception as e:
             bt.logging.error(f"Action Selection Error: {e}")
             traceback.print_exc()

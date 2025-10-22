@@ -19,6 +19,7 @@ miner = [
     "flask>=3.1.0",
     "gtsam>=4.2",
     "langgraph>=0.3.25",
+    "google-generativeai>=0.7.2",
     "matplotlib>=3.10.1",
 ]
 
