@@ -62,7 +62,8 @@ btcli subnets register --network test --netuid 288
 
 ```
 # Don't forget to set your LLM credential
-# export OPENAI_BASE_URL= OPENAI_API_KEY=
+# export GEMINI_API_KEY=your_gemini_key   # SeniorAgent (Google Gemini)
+# export OPENAI_BASE_URL= OPENAI_API_KEY=  # For OpenAI-compatible miners
 # or put them in the .env file
 
 # Activate the virtual environment
